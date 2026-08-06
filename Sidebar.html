@@ -184,8 +184,8 @@
 
   <label>Insertion mode</label>
   <div class="segmented" id="modeToggle">
-    <button data-value="floating" class="active">Anchored image</button>
-    <button data-value="incell">True in-cell</button>
+    <button data-value="floating">Anchored image</button>
+    <button data-value="incell" class="active">True in-cell</button>
   </div>
   <div class="banner" id="modeBanner"></div>
 
@@ -211,13 +211,13 @@
 
   <script>
     var selectedFiles = []; // { name, mimeType, base64, previewUrl }
-    var state = { direction: 'column', mode: 'floating', sizeMode: 'fit' };
+    var state = { direction: 'column', mode: 'incell', sizeMode: 'fit' };
 
     var modeBanners = {
       floating: 'Anchored to the cell (moves with it if you insert/delete elsewhere) but is not a true cell value, so it won\'t sort or filter with the row. No Drive upload needed. Images over ~1 megapixel / 2MB are automatically downscaled and re-encoded as JPEG to fit Apps Script\'s limit for this mode.',
       incell: 'A real in-cell value that moves and sorts with the cell, at full original resolution (not subject to the 1MP/2MB limit). Requires uploading each file to a Drive folder in this account, shared "anyone with the link" so Sheets can render it.'
     };
-    document.getElementById('modeBanner').textContent = modeBanners.floating;
+    document.getElementById('modeBanner').textContent = modeBanners.incell;
 
     function setupSegmented(id, key) {
       var el = document.getElementById(id);

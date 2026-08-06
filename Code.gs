@@ -10,6 +10,14 @@
  *                 the Apps Script API can only build it from a URL — never
  *                 from a blob — so local files are first uploaded to a Drive
  *                 folder and shared "anyone with the link" to get that URL.
+ *                 Uploads go through the Advanced Drive Service (Drive API
+ *                 v3, enabled in appsscript.json as the `Drive` symbol)
+ *                 rather than the built-in DriveApp: DriveApp.createFolder()/
+ *                 .createFile() need the full `drive` scope even for content
+ *                 the app itself creates, while Drive.Files.create() via the
+ *                 advanced service properly honors the much narrower
+ *                 `drive.file` scope for exactly that case -- found live
+ *                 while testing.
  */
 
 const UPLOAD_FOLDER_NAME = 'Sheets Bulk Image Importer Uploads';
@@ -171,10 +179,10 @@ function insertAsCellImage(sheet, cell, blob, img, payload) {
   // uploaded to Drive first. The folder is shared "anyone with the link" so
   // Sheets' image-rendering service can fetch it -- see README for the
   // privacy tradeoff this implies before using this mode on client work.
-  const folder = getOrCreateUploadFolder();
-  const file = folder.createFile(blob).setName(img.name || 'image');
-  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-  const url = 'https://drive.google.com/thumbnail?id=' + file.getId() + '&sz=w1000';
+  const folderId = getOrCreateUploadFolder();
+  const file = Drive.Files.create({ name: img.name || 'image', parents: [folderId] }, blob);
+  Drive.Permissions.create({ role: 'reader', type: 'anyone' }, file.id);
+  const url = 'https://drive.google.com/thumbnail?id=' + file.id + '&sz=w1000';
 
   const cellImage = SpreadsheetApp.newCellImage()
     .setSourceUrl(url)
@@ -202,18 +210,27 @@ function getOrCreateUploadFolder() {
   // ID per-user (UserProperties, not ScriptProperties -- each installer of
   // this add-on needs their own folder in their own Drive, not one shared
   // project-wide ID that only the first user could actually open).
+  //
+  // Uses the Advanced Drive Service (Drive.*) rather than DriveApp: only the
+  // advanced service's Drive.Files.create() actually honors the narrow
+  // drive.file scope for content the app creates -- DriveApp.createFolder()
+  // demands the full `drive` scope regardless of who owns the item.
   const props = PropertiesService.getUserProperties();
   const savedId = props.getProperty('UPLOAD_FOLDER_ID');
   if (savedId) {
     try {
-      return DriveApp.getFolderById(savedId);
+      Drive.Files.get(savedId, { fields: 'id' });
+      return savedId;
     } catch (e) {
       // Folder was deleted or is otherwise inaccessible -- recreate below.
     }
   }
-  const folder = DriveApp.createFolder(UPLOAD_FOLDER_NAME);
-  props.setProperty('UPLOAD_FOLDER_ID', folder.getId());
-  return folder;
+  const folder = Drive.Files.create({
+    name: UPLOAD_FOLDER_NAME,
+    mimeType: 'application/vnd.google-apps.folder'
+  });
+  props.setProperty('UPLOAD_FOLDER_ID', folder.id);
+  return folder.id;
 }
 
 function parseA1(a1) {

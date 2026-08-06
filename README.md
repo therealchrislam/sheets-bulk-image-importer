@@ -64,16 +64,28 @@ document):**
   only touches the sheet it's attached to (narrower than full `spreadsheets`).
 - `drive.file` — only needed for true in-cell mode, and only grants access to
   files/folders the app itself creates or that the user explicitly opens with
-  it — the scope reviewers most like to see. **Caveat found in testing:**
-  `drive.file` covers *creating* a folder and *reopening it later by ID*, but
-  **not** searching/listing Drive by name (`DriveApp.getFoldersByName()`
-  throws `"Specified permissions are not sufficient... Required permissions:
-  drive.readonly || drive"`). Code.gs works around this by creating the
-  upload folder once and remembering its ID in per-user
-  `PropertiesService.getUserProperties()`, rather than searching for it by
-  name on every run — keeping `drive.file` sufficient instead of having to
-  request the much broader `drive` scope (which would make Marketplace
-  verification noticeably heavier, per Phase 4).
+  it — the scope reviewers most like to see. **Two caveats found in live
+  testing, both about which Drive API surface you use, not the scope
+  itself:**
+  - `drive.file` covers *creating* a folder and *reopening it later by ID*,
+    but **not** searching/listing Drive by name
+    (`DriveApp.getFoldersByName()` throws `"Specified permissions are not
+    sufficient... Required permissions: drive.readonly || drive"`). Fixed by
+    creating the upload folder once and remembering its ID in per-user
+    `PropertiesService.getUserProperties()`, rather than searching for it by
+    name on every run.
+  - More surprising: **`DriveApp.createFolder()`/`.createFile()` themselves
+    require the full `drive` scope, even for content the app just created**
+    (`"Specified permissions are not sufficient to call
+    DriveApp.createFolder. Required permissions: .../auth/drive"`). The
+    built-in `DriveApp` service turns out not to respect `drive.file` at all
+    for writes. The fix was switching to the **Advanced Drive Service**
+    (Drive API v3, `Drive.Files.create()` / `Drive.Permissions.create()`,
+    enabled via `enabledAdvancedServices` in `appsscript.json`) — that REST
+    surface does honor `drive.file` correctly for app-created items. Net
+    result: `drive.file` stays sufficient, avoiding the much heavier
+    Marketplace verification tier that full `drive` scope triggers — but it
+    only works if you reach for the advanced service instead of `DriveApp`.
 - `script.container.ui` — implicit requirement for showing the sidebar.
 
 ### Recommendation
@@ -161,6 +173,13 @@ not by reading Google's docs — noted here since they shape the design above:
   DriveApp.getFoldersByName"** — `drive.file` scope doesn't cover Drive-wide
   search. Fixed by creating the upload folder once and remembering its ID in
   per-user properties instead of searching for it by name each run.
+- **"Specified permissions are not sufficient to call DriveApp.createFolder.
+  Required permissions: .../auth/drive"** — `DriveApp`'s write methods need
+  the full `drive` scope regardless of who owns the item; only the Advanced
+  Drive Service (`Drive.Files.create()`) honors `drive.file` for content the
+  app itself creates. Fixed by switching folder/file creation and sharing
+  (`Drive.Permissions.create()`) to the advanced service — see the OAuth
+  scopes section above for the full story.
 - **"Fit to cell" images rendering huge, with the row/column blown open to
   match** — `sheet.insertImage()` auto-expands the row/column to the image's
   native size the instant it's inserted; the old code read
