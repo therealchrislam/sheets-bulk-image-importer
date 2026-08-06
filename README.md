@@ -1,0 +1,169 @@
+# Google Sheets Bulk Image Importer
+
+Insert multiple local image files into a Google Sheet in bulk, starting at a
+chosen cell and flowing down a column or across a row — as either anchored
+images or true "image in cell" values.
+
+## Phase 1 — Research findings
+
+**1. Does Sheets API v4 support true "image in cell" insertion?**
+No — not via the REST API. The "Insert image in cell" type (the one that
+scrolls, sorts, and filters with the cell) has no `batchUpdate` request in
+Sheets API v4. It's only reachable through **Apps Script**, via
+`SpreadsheetApp.newCellImage()` + `CellImageBuilder`, then
+`Range.setValue(cellImage)`. This was added a few years after the older
+`Sheet.insertImage()` (floating/anchored) method, which *is* Apps-Script-only
+too — there's no REST equivalent for that either. Bottom line: **any
+programmatic image insertion into a Sheet, of either kind, has to go through
+Apps Script (or a bound/Editor Add-on running Apps Script under the hood)**,
+not raw Sheets API v4 calls from an external server.
+
+**2. The critical asymmetry that shapes the whole design:**
+- `Sheet.insertImage(blob, col, row)` (anchored/floating) **accepts an
+  in-memory Blob directly** — you can hand it the raw bytes of a locally
+  selected file with zero intermediary.
+- `CellImageBuilder.setSourceUrl(url)` (true in-cell) **only accepts a URL**
+  — there is no blob/base64 option. A locally selected file *must* be hosted
+  somewhere public-ish first to get that URL.
+
+This means "true in-cell" images are strictly more expensive to insert: they
+require uploading to Drive, sharing the file "anyone with the link," and
+building a URL Sheets' image-rendering service can fetch (I used
+`https://drive.google.com/thumbnail?id=...&sz=w1000`, the commonly-recommended
+stable pattern; `uc?export=view` links are flakier). That upload is also a
+real privacy tradeoff worth flagging to users: it makes each image
+individually accessible to anyone who has the link, even though it's not
+publicly indexed or listed. For client-confidential images, anchored mode
+avoids that exposure entirely.
+
+**3. Size/format/count limits (per Google's own docs):**
+- Formats: PNG, JPG, GIF. **No SVG.**
+- Size: **50MB per image** (Google's documented hard cap for Sheets).
+- No official hard count limit, but very large batches will be gated by
+  Apps Script's ~6-minute execution timeout per run (see Phase 2 handling)
+  and, for in-cell mode, Drive storage quota.
+- True in-cell images always fill their cell's current dimensions — you
+  can't set a fixed pixel size on the image itself, only on the row height /
+  column width. Anchored images can be sized independently of the cell.
+
+**4. OAuth scopes:**
+- `spreadsheets.currentonly` — sufficient for a container-bound script that
+  only touches the sheet it's attached to (narrower than full `spreadsheets`).
+- `drive.file` — only needed for true in-cell mode, and only grants access to
+  files the app itself creates (not the user's whole Drive) — the scope
+  reviewers most like to see.
+- `script.container.ui` — implicit requirement for showing the sidebar.
+
+### Recommendation
+Ship **both** modes, but make **anchored image** the default: it's simpler
+(no Drive dependency, no external sharing, works fully offline from the
+picked files), and covers most "put logos/photos in a grid" use cases.
+Offer **true in-cell** as an explicit opt-in for users who need sort/filter
+behavior, with the Drive-sharing tradeoff stated plainly in the UI (already
+done in the sidebar's mode banner).
+
+## Phase 2 — What's built here
+
+- [`Code.gs`](Code.gs) — server-side logic: menu, sidebar bootstrap, image
+  validation, cell-size expansion, both insertion modes, per-image error
+  handling.
+- [`Sidebar.html`](Sidebar.html) — the picker UI: multi-file select with
+  thumbnail previews, starting cell (defaults to your current selection),
+  direction toggle, spacing, insertion-mode toggle (with the tradeoff banner
+  above baked in), fit-to-cell vs. fixed-px sizing, and a live per-file
+  success/error list.
+- [`appsscript.json`](appsscript.json) — manifest with the minimal scopes
+  above.
+
+### Setup — testing this in a real sheet
+
+You don't need any local install for this phase; everything runs inside
+Google's own Apps Script editor.
+
+1. Open (or create) a Google Sheet at [sheets.google.com](https://sheets.google.com).
+2. Go to **Extensions → Apps Script**. This opens the Apps Script editor
+   bound to that specific sheet.
+3. You'll see a default `Code.gs` with an empty `myFunction()`. Select all
+   its contents and delete them, then paste in the contents of this repo's
+   [`Code.gs`](Code.gs).
+4. Click the **+** next to "Files" → **HTML** → name it exactly `Sidebar`
+   (Apps Script adds the `.html` itself). Paste in the contents of
+   [`Sidebar.html`](Sidebar.html).
+5. Click the gear icon (**Project Settings**) in the left sidebar, check
+   "Show `appsscript.json` manifest file in editor," go back to the editor,
+   open `appsscript.json`, and replace its contents with this repo's
+   [`appsscript.json`](appsscript.json).
+6. Save the project (**Ctrl/Cmd+S**, or the disk icon). Name it something
+   like "Bulk Image Importer" when prompted.
+7. Go back to the Google Sheet tab and **reload the page**. After a couple
+   seconds you should see a new **Bulk Image Importer** menu next to Help.
+8. Click **Bulk Image Importer → Open sidebar**. The first run will prompt
+   you to authorize — click through **Continue → pick your account → Advanced
+   → Go to [project name] (unsafe)**. That "unsafe" warning is expected and
+   standard for any script that hasn't gone through Google's Marketplace
+   verification yet (Phase 4 covers that); it's your own script running in
+   your own account, not third-party code.
+9. Select a few test images, set a starting cell, pick a direction, and
+   click **Insert images**. Watch the per-file status list at the bottom.
+
+### Known Phase 2 limitations (by design, for now)
+- No progress *during* a batch — results come back all at once when the
+  Apps Script call returns. For very large batches (dozens of large files)
+  you may want to chunk the calls; flagged for Phase 3 if it becomes a
+  problem in practice.
+- No explicit check for Apps Script's ~6-minute execution ceiling — if you
+  hit it, insertion will error partway through with Google's own timeout
+  message rather than a friendly one. Worth hardening before customer use.
+- Protected ranges/sheets are handled per-image (a protected cell shows as
+  an "error" row rather than aborting the whole batch), but this hasn't been
+  tested against every protection configuration (partial-range protection
+  with specific editors, etc.).
+
+## Phase 3 — Converting to an installable Add-on
+
+What changes from the bound script above:
+- Move the code into a **standalone Apps Script project** (not bound to one
+  spreadsheet) connected to its own **Google Cloud Platform project**.
+- Add `addOns.sheets` config to `appsscript.json`: homepage trigger function,
+  and either keep the HTML-Service sidebar or migrate to **Card Service**
+  (Google's add-on-native UI framework) for a more "built-in" feel in the
+  Editor Add-ons side panel. HTML sidebar still works fine for Editor
+  Add-ons, so this is a nice-to-have, not a requirement.
+- Implement `onInstall(e)` (mirrors `onOpen` on first install) and make sure
+  `onOpen` builds its menu conditionally based on add-on vs. bound context.
+- Add a first-run/settings screen explaining *why* `drive.file` is requested
+  (only shown/relevant if in-cell mode is used) — reviewers and users both
+  expect this for anything beyond the most trivial scope.
+- Test via **Deploy → Test deployments** installed against a few different
+  test accounts/sheets before wider rollout.
+
+## Phase 4 — Marketplace readiness
+
+- Link the standalone script's GCP project to a real Marketplace listing;
+  configure the **OAuth consent screen** for External users.
+- Since `drive.file` and `spreadsheets` scopes fall in Google's
+  "sensitive"/"restricted" tiers, budget time for **app verification**:
+  expect requests for a privacy policy URL, a homepage, a demo video showing
+  exact scope usage, and possibly a third-party **security assessment**
+  (Google currently requires this for apps requesting restricted scopes with
+  meaningful usage — cost and turnaround vary, so confirm current
+  requirements on Google's verification page before committing to a
+  timeline).
+- **Monetization**: confirm current Google Workspace Marketplace policy
+  before committing — historically, native Marketplace billing/SKUs have had
+  limited support for pure Apps Script add-ons compared to GCP-backed apps,
+  and many Apps Script add-on vendors instead run an external license-key
+  check (call out to your own backend/Stripe on `onOpen`/`onInstall` to gate
+  features). This policy area shifts, so re-verify against Google's current
+  docs before building the paywall.
+- Listing assets: icon (128×128), screenshots, short + long description,
+  support URL, privacy policy, terms of service — all required fields in the
+  Marketplace SDK listing config in Cloud Console.
+
+## Repo layout
+```
+Code.gs          Server-side Apps Script logic
+Sidebar.html     Sidebar UI (HTML Service)
+appsscript.json  Manifest: scopes, runtime
+README.md        This file
+```

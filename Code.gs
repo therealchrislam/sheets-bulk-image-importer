@@ -1,0 +1,185 @@
+/**
+ * Sheets Bulk Image Importer — server-side Apps Script.
+ *
+ * Two insertion modes are supported (see README for the full tradeoff):
+ *   "floating" — Sheet.insertImage(blob, col, row). Works straight from the
+ *                 uploaded bytes, no Drive round-trip, anchored to a cell but
+ *                 not a true cell VALUE (won't sort/filter with the row).
+ *   "incell"   — SpreadsheetApp.newCellImage().setSourceUrl(url). This is the
+ *                 real "image in cell" type (moves/sorts with the cell), but
+ *                 the Apps Script API can only build it from a URL — never
+ *                 from a blob — so local files are first uploaded to a Drive
+ *                 folder and shared "anyone with the link" to get that URL.
+ */
+
+const UPLOAD_FOLDER_NAME = 'Sheets Bulk Image Importer Uploads';
+const ALLOWED_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif'];
+const MAX_FILE_BYTES = 50 * 1024 * 1024; // Google Sheets' documented hard cap per image
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('Bulk Image Importer')
+    .addItem('Open sidebar', 'showSidebar')
+    .addToUi();
+}
+
+function showSidebar() {
+  const html = HtmlService.createHtmlOutputFromFile('Sidebar')
+    .setTitle('Bulk Image Importer')
+    .setWidth(360);
+  SpreadsheetApp.getUi().showSidebar(html);
+}
+
+/**
+ * Called by the sidebar on load to prefill the starting cell with
+ * whatever the user currently has selected in the sheet.
+ */
+function getActiveSelection() {
+  const range = SpreadsheetApp.getActiveRange();
+  const sheet = SpreadsheetApp.getActiveSheet();
+  return {
+    cell: range ? range.getCell(1, 1).getA1Notation() : 'A1',
+    sheetName: sheet.getName()
+  };
+}
+
+/**
+ * Main entry point invoked from the sidebar via google.script.run.
+ *
+ * @param {Object} payload
+ * @param {Array<{name:string, mimeType:string, base64:string}>} payload.images
+ * @param {string} payload.startCell   e.g. "C3"
+ * @param {string} payload.direction   "column" | "row"
+ * @param {number} payload.spacing     cells to skip between images (0 = adjacent)
+ * @param {string} payload.mode        "floating" | "incell"
+ * @param {string} payload.sizeMode    "fit" | "fixed"
+ * @param {number} payload.fixedWidth  px, used when sizeMode === "fixed"
+ * @param {number} payload.fixedHeight px, used when sizeMode === "fixed"
+ * @returns {Array<{name:string, status:string, message:string}>}
+ */
+function insertImages(payload) {
+  const sheet = SpreadsheetApp.getActiveSheet();
+  const results = [];
+
+  let start;
+  try {
+    start = parseA1(payload.startCell);
+  } catch (e) {
+    throw new Error('Starting cell "' + payload.startCell + '" is not a valid cell reference (e.g. "C3").');
+  }
+
+  const spacing = Math.max(0, Number(payload.spacing) || 0);
+  const step = spacing + 1;
+
+  (payload.images || []).forEach(function (img, index) {
+    const targetRow = payload.direction === 'row' ? start.row : start.row + index * step;
+    const targetCol = payload.direction === 'row' ? start.col + index * step : start.col;
+    const label = img.name || ('Image ' + (index + 1));
+
+    try {
+      validateImage(img);
+      ensureSheetSize(sheet, targetRow, targetCol);
+
+      const blob = Utilities.newBlob(
+        Utilities.base64Decode(img.base64),
+        img.mimeType,
+        img.name
+      );
+
+      const cell = sheet.getRange(targetRow, targetCol);
+
+      if (payload.mode === 'incell') {
+        insertAsCellImage(sheet, cell, blob, img, payload);
+      } else {
+        insertAsFloatingImage(sheet, blob, targetRow, targetCol, payload);
+      }
+
+      results.push({ name: label, status: 'success', message: 'Inserted at ' + cell.getA1Notation() });
+    } catch (err) {
+      results.push({ name: label, status: 'error', message: err.message || String(err) });
+    }
+  });
+
+  return results;
+}
+
+function validateImage(img) {
+  if (!img.base64) throw new Error('File is empty or unreadable.');
+  if (ALLOWED_MIME_TYPES.indexOf(img.mimeType) === -1) {
+    throw new Error('Unsupported format "' + img.mimeType + '". Use PNG, JPG, or GIF.');
+  }
+  const approxBytes = Math.floor(img.base64.length * 0.75);
+  if (approxBytes > MAX_FILE_BYTES) {
+    throw new Error("File exceeds Google Sheets' 50MB per-image limit.");
+  }
+}
+
+function ensureSheetSize(sheet, row, col) {
+  const maxRows = sheet.getMaxRows();
+  const maxCols = sheet.getMaxColumns();
+  if (row > maxRows) {
+    sheet.insertRowsAfter(maxRows, row - maxRows);
+  }
+  if (col > maxCols) {
+    sheet.insertColumnsAfter(maxCols, col - maxCols);
+  }
+}
+
+function insertAsFloatingImage(sheet, blob, row, col, payload) {
+  // insertImage() accepts a Blob directly -- no Drive upload required.
+  const image = sheet.insertImage(blob, col, row);
+  if (payload.sizeMode === 'fixed' && payload.fixedWidth && payload.fixedHeight) {
+    image.setWidth(payload.fixedWidth).setHeight(payload.fixedHeight);
+  } else {
+    // Fit to the target cell's current pixel dimensions.
+    image.setWidth(sheet.getColumnWidth(col)).setHeight(sheet.getRowHeight(row));
+  }
+}
+
+function insertAsCellImage(sheet, cell, blob, img, payload) {
+  // True in-cell images can only be built from a URL, so the file has to be
+  // uploaded to Drive first. The folder is shared "anyone with the link" so
+  // Sheets' image-rendering service can fetch it -- see README for the
+  // privacy tradeoff this implies before using this mode on client work.
+  const folder = getOrCreateUploadFolder();
+  const file = folder.createFile(blob).setName(img.name || 'image');
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  const url = 'https://drive.google.com/thumbnail?id=' + file.getId() + '&sz=w1000';
+
+  const cellImage = SpreadsheetApp.newCellImage()
+    .setSourceUrl(url)
+    .setAltTextTitle(img.name || 'image')
+    .build();
+
+  // Writing to a protected range throws here; the caller's try/catch
+  // turns that into a per-image error instead of aborting the batch.
+  cell.setValue(cellImage);
+
+  if (payload.sizeMode === 'fixed' && payload.fixedWidth && payload.fixedHeight) {
+    // In-cell images always fill their cell, so "fixed size" means
+    // resizing the cell itself rather than the image.
+    sheet.setColumnWidth(cell.getColumn(), payload.fixedWidth);
+    sheet.setRowHeight(cell.getRow(), payload.fixedHeight);
+  }
+}
+
+function getOrCreateUploadFolder() {
+  const it = DriveApp.getFoldersByName(UPLOAD_FOLDER_NAME);
+  if (it.hasNext()) return it.next();
+  return DriveApp.createFolder(UPLOAD_FOLDER_NAME);
+}
+
+function parseA1(a1) {
+  const match = /^([A-Za-z]+)([0-9]+)$/.exec((a1 || '').trim());
+  if (!match) throw new Error('Invalid cell reference');
+  return { col: columnLetterToIndex(match[1]), row: parseInt(match[2], 10) };
+}
+
+function columnLetterToIndex(letters) {
+  let col = 0;
+  letters = letters.toUpperCase();
+  for (let i = 0; i < letters.length; i++) {
+    col = col * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return col;
+}
