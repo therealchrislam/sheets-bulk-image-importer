@@ -259,6 +259,15 @@
           file: file,
           previewUrl: reader.result
         });
+        // The OS file picker doesn't preserve click order (it's handed back
+        // in filesystem order already), and these reads finish in whatever
+        // order they finish in -- so re-sort by filename every time to keep
+        // insertion order deterministic and alphabetical regardless of
+        // pick or read order. "numeric: true" makes "file2" sort before
+        // "file10" instead of after it.
+        selectedFiles.sort(function (a, b) {
+          return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        });
         renderFileList();
       };
       reader.onerror = function () {
