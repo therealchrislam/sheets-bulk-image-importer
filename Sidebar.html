@@ -293,6 +293,13 @@
       return d.innerHTML;
     }
 
+    // Clears the picker after a completed insert so the next batch starts
+    // from a blank slate instead of the just-inserted files sitting there.
+    function clearFileSelection() {
+      selectedFiles = [];
+      renderFileList();
+    }
+
     // Sheet.insertImage(blob, ...) ("Anchored" mode) has its own hard quota,
     // separate from Sheets' general 50MB/image limit -- found live while
     // testing, not documented up front by Google. "True in-cell" mode goes
@@ -410,6 +417,7 @@
               btn.disabled = false;
               btn.textContent = 'Insert images';
               renderProgressResults(results, resizedNames);
+              clearFileSelection();
             })
             .withFailureHandler(function (err) {
               btn.disabled = false;
