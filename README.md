@@ -36,9 +36,22 @@ individually accessible to anyone who has the link, even though it's not
 publicly indexed or listed. For client-confidential images, anchored mode
 avoids that exposure entirely.
 
-**3. Size/format/count limits (per Google's own docs):**
+**3. Size/format/count limits (per Google's own docs — plus one they don't
+document):**
 - Formats: PNG, JPG, GIF. **No SVG.**
-- Size: **50MB per image** (Google's documented hard cap for Sheets).
+- Size: **50MB per image**, per Google's written docs for Sheets generally.
+- **But** `Sheet.insertImage(blob, ...)` (anchored mode) enforces its own,
+  much stricter, essentially undocumented quota that only showed up once we
+  tested against a real sheet: **2MB blob size and ~1 megapixel
+  (1,048,576px) per image**, thrown as `"The blob was too large. The maximum
+  blob size is 2MB. The maximum number of pixels is 1 million."` This is a
+  real gap in Google's own docs, not something either of us missed reading —
+  it only surfaces at runtime. **True in-cell mode is not subject to this**
+  (it goes through Drive + a URL, not a blob straight into `insertImage`),
+  so it can hold full-resolution originals. This flips part of the Phase 1
+  recommendation below: anchored mode needs client-side downscaling to
+  survive typical camera/phone photos (routinely 3–15MB, several megapixels),
+  which the sidebar now does automatically (see Phase 2).
 - No official hard count limit, but very large batches will be gated by
   Apps Script's ~6-minute execution timeout per run (see Phase 2 handling)
   and, for in-cell mode, Drive storage quota.
@@ -50,17 +63,29 @@ avoids that exposure entirely.
 - `spreadsheets.currentonly` — sufficient for a container-bound script that
   only touches the sheet it's attached to (narrower than full `spreadsheets`).
 - `drive.file` — only needed for true in-cell mode, and only grants access to
-  files the app itself creates (not the user's whole Drive) — the scope
-  reviewers most like to see.
+  files/folders the app itself creates or that the user explicitly opens with
+  it — the scope reviewers most like to see. **Caveat found in testing:**
+  `drive.file` covers *creating* a folder and *reopening it later by ID*, but
+  **not** searching/listing Drive by name (`DriveApp.getFoldersByName()`
+  throws `"Specified permissions are not sufficient... Required permissions:
+  drive.readonly || drive"`). Code.gs works around this by creating the
+  upload folder once and remembering its ID in per-user
+  `PropertiesService.getUserProperties()`, rather than searching for it by
+  name on every run — keeping `drive.file` sufficient instead of having to
+  request the much broader `drive` scope (which would make Marketplace
+  verification noticeably heavier, per Phase 4).
 - `script.container.ui` — implicit requirement for showing the sidebar.
 
 ### Recommendation
-Ship **both** modes, but make **anchored image** the default: it's simpler
-(no Drive dependency, no external sharing, works fully offline from the
-picked files), and covers most "put logos/photos in a grid" use cases.
-Offer **true in-cell** as an explicit opt-in for users who need sort/filter
-behavior, with the Drive-sharing tradeoff stated plainly in the UI (already
-done in the sidebar's mode banner).
+Ship **both** modes. Anchored image is the simpler default for typical
+"logo/headshot per row" use (no Drive dependency, no external sharing), but
+**its ~1MP/2MB blob quota means it can't take a photo straight off a phone
+or DSLR without downscaling first** — the sidebar now does that
+automatically and re-encodes as JPEG when needed. If a customer's source
+images need to stay full-resolution, true in-cell mode is the one that can
+actually hold them, at the cost of the Drive-upload/sharing step. Surface
+that choice in the UI rather than picking one silently (already done in the
+sidebar's mode banner).
 
 ## Phase 2 — What's built here
 
@@ -118,6 +143,24 @@ Google's own Apps Script editor.
   an "error" row rather than aborting the whole batch), but this hasn't been
   tested against every protection configuration (partial-range protection
   with specific editors, etc.).
+- Client-side downscaling for anchored mode always re-encodes as JPEG once
+  it kicks in, which drops alpha transparency from PNGs that actually exceed
+  the 1MP/2MB quota. Fine for photos; if a customer needs a large *and*
+  transparent PNG anchored to a cell, true in-cell mode is currently the only
+  path that preserves both. Worth a sharper per-format strategy before
+  charging for this.
+
+### Fixed after live testing (worth knowing why)
+Both of these were caught by actually running the tool against a real sheet,
+not by reading Google's docs — noted here since they shape the design above:
+- **"The blob was too large"** from `insertImage()` — Apps Script's
+  undocumented 2MB/1MP quota on anchored images. Fixed by downscaling
+  oversized images client-side (canvas resize + JPEG re-encode) before
+  sending, only when anchored mode is selected.
+- **"Specified permissions are not sufficient to call
+  DriveApp.getFoldersByName"** — `drive.file` scope doesn't cover Drive-wide
+  search. Fixed by creating the upload folder once and remembering its ID in
+  per-user properties instead of searching for it by name each run.
 
 ## Phase 3 — Converting to an installable Add-on
 

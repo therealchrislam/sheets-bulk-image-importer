@@ -214,8 +214,8 @@
     var state = { direction: 'column', mode: 'floating', sizeMode: 'fit' };
 
     var modeBanners = {
-      floating: 'Anchored to the cell (moves with it if you insert/delete elsewhere) but is not a true cell value, so it won\'t sort or filter with the row. No Drive upload needed.',
-      incell: 'A real in-cell value that moves and sorts with the cell. Requires uploading each file to a Drive folder in this account, shared "anyone with the link" so Sheets can render it.'
+      floating: 'Anchored to the cell (moves with it if you insert/delete elsewhere) but is not a true cell value, so it won\'t sort or filter with the row. No Drive upload needed. Images over ~1 megapixel / 2MB are automatically downscaled and re-encoded as JPEG to fit Apps Script\'s limit for this mode.',
+      incell: 'A real in-cell value that moves and sorts with the cell, at full original resolution (not subject to the 1MP/2MB limit). Requires uploading each file to a Drive folder in this account, shared "anyone with the link" so Sheets can render it.'
     };
     document.getElementById('modeBanner').textContent = modeBanners.floating;
 
@@ -251,13 +251,13 @@
     function addFile(file) {
       var reader = new FileReader();
       reader.onload = function () {
-        var dataUrl = reader.result;
-        var base64 = dataUrl.split(',')[1];
+        // Keep the original File around (for full-res "true in-cell" mode)
+        // and only downscale a copy at send-time if "Anchored" mode needs it.
         selectedFiles.push({
           name: file.name,
           mimeType: file.type,
-          base64: base64,
-          previewUrl: dataUrl
+          file: file,
+          previewUrl: reader.result
         });
         renderFileList();
       };
@@ -293,6 +293,76 @@
       return d.innerHTML;
     }
 
+    // Sheet.insertImage(blob, ...) ("Anchored" mode) has its own hard quota,
+    // separate from Sheets' general 50MB/image limit -- found live while
+    // testing, not documented up front by Google. "True in-cell" mode goes
+    // through Drive + a URL instead, so it isn't subject to this at all.
+    var FLOATING_MAX_BYTES = 2 * 1024 * 1024;
+    var FLOATING_MAX_PIXELS = 1048576; // ~1024 x 1024
+
+    function fileToDataUrl(file) {
+      return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(reader.result); };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function loadImage(dataUrl) {
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () { resolve(img); };
+        img.onerror = reject;
+        img.src = dataUrl;
+      });
+    }
+
+    function approxBytesFromBase64(base64) {
+      return Math.floor((base64 || '').length * 0.75);
+    }
+
+    // Resolves to { name, mimeType, base64, resized } for one selected file,
+    // downscaling (and re-encoding as JPEG) only when mode is "floating" and
+    // the file actually exceeds that mode's quota. "incell" mode always gets
+    // the original bytes, since it isn't limited this way.
+    function prepareImageForMode(entry, mode) {
+      return fileToDataUrl(entry.file).then(function (dataUrl) {
+        var base64 = dataUrl.split(',')[1];
+
+        if (mode !== 'floating') {
+          return { name: entry.name, mimeType: entry.mimeType, base64: base64, resized: false };
+        }
+
+        return loadImage(dataUrl).then(function (img) {
+          var withinLimits = img.width * img.height <= FLOATING_MAX_PIXELS &&
+            approxBytesFromBase64(base64) <= FLOATING_MAX_BYTES;
+          if (withinLimits) {
+            return { name: entry.name, mimeType: entry.mimeType, base64: base64, resized: false };
+          }
+
+          var scale = Math.min(1, Math.sqrt(FLOATING_MAX_PIXELS / (img.width * img.height)));
+          var w = Math.max(1, Math.floor(img.width * scale));
+          var h = Math.max(1, Math.floor(img.height * scale));
+          var canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+
+          var quality = 0.9;
+          var out = canvas.toDataURL('image/jpeg', quality);
+          var outBase64 = out.split(',')[1];
+          while (approxBytesFromBase64(outBase64) > FLOATING_MAX_BYTES && quality > 0.3) {
+            quality -= 0.15;
+            out = canvas.toDataURL('image/jpeg', quality);
+            outBase64 = out.split(',')[1];
+          }
+
+          return { name: entry.name, mimeType: 'image/jpeg', base64: outBase64, resized: true };
+        });
+      });
+    }
+
     // Prefill starting cell with the user's current selection.
     google.script.run.withSuccessHandler(function (sel) {
       document.getElementById('startCell').value = sel.cell;
@@ -309,38 +379,54 @@
         return;
       }
 
-      var payload = {
-        images: selectedFiles.map(function (f) {
-          return { name: f.name, mimeType: f.mimeType, base64: f.base64 };
-        }),
-        startCell: startCell,
-        direction: state.direction,
-        spacing: Number(document.getElementById('spacing').value) || 0,
-        mode: state.mode,
-        sizeMode: state.sizeMode,
-        fixedWidth: Number(document.getElementById('fixedWidth').value) || 100,
-        fixedHeight: Number(document.getElementById('fixedHeight').value) || 100
-      };
-
       var btn = document.getElementById('insertBtn');
       btn.disabled = true;
-      btn.textContent = 'Inserting…';
-      renderProgressPending(payload.images.map(function (i) { return i.name; }));
+      btn.textContent = 'Preparing…';
+      renderProgressPending(selectedFiles.map(function (f) { return f.name; }));
 
-      google.script.run
-        .withSuccessHandler(function (results) {
-          btn.disabled = false;
-          btn.textContent = 'Insert images';
-          renderProgressResults(results);
+      Promise.all(selectedFiles.map(function (f) { return prepareImageForMode(f, state.mode); }))
+        .then(function (images) {
+          var resizedNames = images.filter(function (i) { return i.resized; })
+            .map(function (i) { return i.name; });
+
+          var payload = {
+            images: images.map(function (i) {
+              return { name: i.name, mimeType: i.mimeType, base64: i.base64 };
+            }),
+            startCell: startCell,
+            direction: state.direction,
+            spacing: Number(document.getElementById('spacing').value) || 0,
+            mode: state.mode,
+            sizeMode: state.sizeMode,
+            fixedWidth: Number(document.getElementById('fixedWidth').value) || 100,
+            fixedHeight: Number(document.getElementById('fixedHeight').value) || 100
+          };
+
+          btn.textContent = 'Inserting…';
+          renderProgressPending(payload.images.map(function (i) { return i.name; }));
+
+          google.script.run
+            .withSuccessHandler(function (results) {
+              btn.disabled = false;
+              btn.textContent = 'Insert images';
+              renderProgressResults(results, resizedNames);
+            })
+            .withFailureHandler(function (err) {
+              btn.disabled = false;
+              btn.textContent = 'Insert images';
+              document.getElementById('progress').innerHTML =
+                '<div class="progress-item"><span class="dot error"></span><span class="msg">' +
+                escapeHtml(err.message || String(err)) + '</span></div>';
+            })
+            .insertImages(payload);
         })
-        .withFailureHandler(function (err) {
+        .catch(function (err) {
           btn.disabled = false;
           btn.textContent = 'Insert images';
           document.getElementById('progress').innerHTML =
             '<div class="progress-item"><span class="dot error"></span><span class="msg">' +
-            escapeHtml(err.message || String(err)) + '</span></div>';
-        })
-        .insertImages(payload);
+            'Could not read one of the selected files: ' + escapeHtml(err.message || String(err)) + '</span></div>';
+        });
     });
 
     function renderProgressPending(names) {
@@ -351,12 +437,16 @@
       }).join('');
     }
 
-    function renderProgressResults(results) {
+    function renderProgressResults(results, resizedNames) {
+      resizedNames = resizedNames || [];
       var el = document.getElementById('progress');
       el.innerHTML = results.map(function (r) {
+        var note = resizedNames.indexOf(r.name) !== -1
+          ? ' · resized to fit the 1MP/2MB anchored-image limit'
+          : '';
         return '<div class="progress-item"><span class="dot ' + r.status + '"></span>' +
           '<span><b>' + escapeHtml(r.name) + '</b><br><span class="msg">' +
-          escapeHtml(r.message) + '</span></span></div>';
+          escapeHtml(r.message) + note + '</span></span></div>';
       }).join('');
     }
   </script>

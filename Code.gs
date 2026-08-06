@@ -16,6 +16,11 @@ const UPLOAD_FOLDER_NAME = 'Sheets Bulk Image Importer Uploads';
 const ALLOWED_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif'];
 const MAX_FILE_BYTES = 50 * 1024 * 1024; // Google Sheets' documented hard cap per image
 
+// Sheet.insertImage(blob, ...) has its own, much stricter, undocumented-until-
+// you-hit-it quota: found live while testing, not in Google's written docs.
+const FLOATING_MAX_BYTES = 2 * 1024 * 1024;
+const FLOATING_MAX_PIXELS = 1048576; // ~1024x1024
+
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Bulk Image Importer')
@@ -77,7 +82,7 @@ function insertImages(payload) {
     const label = img.name || ('Image ' + (index + 1));
 
     try {
-      validateImage(img);
+      validateImage(img, payload.mode);
       ensureSheetSize(sheet, targetRow, targetCol);
 
       const blob = Utilities.newBlob(
@@ -103,7 +108,7 @@ function insertImages(payload) {
   return results;
 }
 
-function validateImage(img) {
+function validateImage(img, mode) {
   if (!img.base64) throw new Error('File is empty or unreadable.');
   if (ALLOWED_MIME_TYPES.indexOf(img.mimeType) === -1) {
     throw new Error('Unsupported format "' + img.mimeType + '". Use PNG, JPG, or GIF.');
@@ -111,6 +116,17 @@ function validateImage(img) {
   const approxBytes = Math.floor(img.base64.length * 0.75);
   if (approxBytes > MAX_FILE_BYTES) {
     throw new Error("File exceeds Google Sheets' 50MB per-image limit.");
+  }
+  // The sidebar downscales oversized images client-side before sending when
+  // mode is "floating", so this should rarely fire -- it's a safety net for
+  // when that step is skipped or fails, with a clearer message than Apps
+  // Script's own "blob was too large" error.
+  if (mode === 'floating' && approxBytes > FLOATING_MAX_BYTES) {
+    throw new Error(
+      'Anchored images are capped at 2MB by Apps Script (roughly 1 megapixel). ' +
+      'This file is still too large after client-side resizing -- try a smaller ' +
+      'source image, or switch to "True in-cell" mode, which is not subject to this limit.'
+    );
   }
 }
 
@@ -164,9 +180,26 @@ function insertAsCellImage(sheet, cell, blob, img, payload) {
 }
 
 function getOrCreateUploadFolder() {
-  const it = DriveApp.getFoldersByName(UPLOAD_FOLDER_NAME);
-  if (it.hasNext()) return it.next();
-  return DriveApp.createFolder(UPLOAD_FOLDER_NAME);
+  // drive.file scope only grants access to items the app itself created (or
+  // the user explicitly opened with it), referenced by ID -- it does NOT
+  // allow open-ended Drive search/listing calls like getFoldersByName(),
+  // which need the much broader drive/drive.readonly scope. So instead of
+  // searching for the folder each time, we create it once and remember its
+  // ID per-user (UserProperties, not ScriptProperties -- each installer of
+  // this add-on needs their own folder in their own Drive, not one shared
+  // project-wide ID that only the first user could actually open).
+  const props = PropertiesService.getUserProperties();
+  const savedId = props.getProperty('UPLOAD_FOLDER_ID');
+  if (savedId) {
+    try {
+      return DriveApp.getFolderById(savedId);
+    } catch (e) {
+      // Folder was deleted or is otherwise inaccessible -- recreate below.
+    }
+  }
+  const folder = DriveApp.createFolder(UPLOAD_FOLDER_NAME);
+  props.setProperty('UPLOAD_FOLDER_ID', folder.getId());
+  return folder;
 }
 
 function parseA1(a1) {
