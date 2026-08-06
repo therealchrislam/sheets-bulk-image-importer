@@ -142,14 +142,28 @@ function ensureSheetSize(sheet, row, col) {
 }
 
 function insertAsFloatingImage(sheet, blob, row, col, payload) {
+  // Capture the cell's dimensions BEFORE inserting: Sheets auto-expands the
+  // row (and sometimes column) to fit an image's native size the moment
+  // it's inserted, so reading getColumnWidth/getRowHeight *after* would just
+  // echo back that already-expanded size instead of the original cell --
+  // which is exactly why "fit to cell" was rendering huge, found live.
+  const originalColWidth = sheet.getColumnWidth(col);
+  const originalRowHeight = sheet.getRowHeight(row);
+
   // insertImage() accepts a Blob directly -- no Drive upload required.
   const image = sheet.insertImage(blob, col, row);
+
   if (payload.sizeMode === 'fixed' && payload.fixedWidth && payload.fixedHeight) {
     image.setWidth(payload.fixedWidth).setHeight(payload.fixedHeight);
   } else {
-    // Fit to the target cell's current pixel dimensions.
-    image.setWidth(sheet.getColumnWidth(col)).setHeight(sheet.getRowHeight(row));
+    image.setWidth(originalColWidth).setHeight(originalRowHeight);
   }
+
+  // Undo whatever auto-expand the insert triggered, in both modes -- an
+  // anchored image floats over the grid independent of the cell's own size,
+  // it doesn't need the row/column to grow to hold it.
+  sheet.setRowHeight(row, originalRowHeight);
+  sheet.setColumnWidth(col, originalColWidth);
 }
 
 function insertAsCellImage(sheet, cell, blob, img, payload) {

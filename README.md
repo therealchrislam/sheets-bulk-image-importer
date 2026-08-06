@@ -161,6 +161,15 @@ not by reading Google's docs — noted here since they shape the design above:
   DriveApp.getFoldersByName"** — `drive.file` scope doesn't cover Drive-wide
   search. Fixed by creating the upload folder once and remembering its ID in
   per-user properties instead of searching for it by name each run.
+- **"Fit to cell" images rendering huge, with the row/column blown open to
+  match** — `sheet.insertImage()` auto-expands the row/column to the image's
+  native size the instant it's inserted; the old code read
+  `getColumnWidth()`/`getRowHeight()` *after* that insert, so "fit to cell"
+  was just re-applying the already-expanded size back onto itself. Fixed by
+  capturing the cell's original dimensions before inserting, and explicitly
+  resetting the row height/column width afterward (anchored images float
+  over the grid independent of the cell's own size, so shrinking the cell
+  back down doesn't clip them).
 
 ## Phase 3 — Converting to an installable Add-on
 
