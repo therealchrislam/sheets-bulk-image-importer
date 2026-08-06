@@ -192,44 +192,60 @@ not by reading Google's docs — noted here since they shape the design above:
 
 ## Phase 3 — Converting to an installable Add-on
 
-What changes from the bound script above:
-- Move the code into a **standalone Apps Script project** (not bound to one
-  spreadsheet) connected to its own **Google Cloud Platform project**.
-- Add `addOns.sheets` config to `appsscript.json`: homepage trigger function,
-  and either keep the HTML-Service sidebar or migrate to **Card Service**
-  (Google's add-on-native UI framework) for a more "built-in" feel in the
-  Editor Add-ons side panel. HTML sidebar still works fine for Editor
-  Add-ons, so this is a nice-to-have, not a requirement.
-- Implement `onInstall(e)` (mirrors `onOpen` on first install) and make sure
-  `onOpen` builds its menu conditionally based on add-on vs. bound context.
-- Add a first-run/settings screen explaining *why* `drive.file` is requested
-  (only shown/relevant if in-cell mode is used) — reviewers and users both
-  expect this for anything beyond the most trivial scope.
-- Test via **Deploy → Test deployments** installed against a few different
-  test accounts/sheets before wider rollout.
+**Done in code already:**
+- `appsscript.json` has an `addOns.common` block (name, logo, homepage
+  trigger) and an `addOns.sheets` block declaring Sheets support.
+- `Code.gs` has `onInstall(e)` (mirrors `onOpen`), `onHomepage(e)` returning
+  a Card Service homepage card (required for Editor Add-ons — the sidebar
+  stays HTML Service, that's still fully supported alongside a Card Service
+  homepage), and `showSidebarFromCard(e)` bridging the homepage button to
+  the existing sidebar.
+- `logoUrl` in the manifest is currently a **placeholder** Google-hosted
+  icon so the manifest validates — swap it for a real hosted icon URL
+  (128×128 PNG, your own branding) before actually publishing.
+
+**Still manual, not code:**
+- **Move to a standalone Apps Script project** connected to your own
+  **custom Google Cloud project** (Cloud Console → new project, then Apps
+  Script → Project Settings → swap from the default GCP project to that
+  one). The Marketplace SDK requires a project you control — this can't be
+  done by editing files, it's a Cloud Console step.
+- **Test via Deploy → Test deployments** installed on a couple of different
+  Google accounts to confirm the homepage card and menu both show up
+  correctly as an installed (not bound) add-on.
+- Optional: add a short first-run explanation of *why* `drive.file` is
+  requested (only relevant if in-cell mode is used) — reviewers and users
+  both tend to appreciate this for anything beyond the most trivial scope,
+  even though it's not a hard requirement.
 
 ## Phase 4 — Marketplace readiness
 
+- **OAuth verification**: `drive.file` is classified as a **non-sensitive**
+  scope (confirmed against Google's current docs), and
+  `spreadsheets.currentonly` is similarly narrow — so this should qualify
+  for Google's lighter **basic verification** tier rather than the
+  expensive CASA security assessment (which is only required for
+  *restricted* scopes — broad Gmail/Drive/Calendar-type access this app
+  never asks for). Re-confirm scope classification at actual submission
+  time since Google's tiers can shift.
 - Link the standalone script's GCP project to a real Marketplace listing;
-  configure the **OAuth consent screen** for External users.
-- Since `drive.file` and `spreadsheets` scopes fall in Google's
-  "sensitive"/"restricted" tiers, budget time for **app verification**:
-  expect requests for a privacy policy URL, a homepage, a demo video showing
-  exact scope usage, and possibly a third-party **security assessment**
-  (Google currently requires this for apps requesting restricted scopes with
-  meaningful usage — cost and turnaround vary, so confirm current
-  requirements on Google's verification page before committing to a
-  timeline).
-- **Monetization**: confirm current Google Workspace Marketplace policy
-  before committing — historically, native Marketplace billing/SKUs have had
-  limited support for pure Apps Script add-ons compared to GCP-backed apps,
-  and many Apps Script add-on vendors instead run an external license-key
-  check (call out to your own backend/Stripe on `onOpen`/`onInstall` to gate
-  features). This policy area shifts, so re-verify against Google's current
-  docs before building the paywall.
+  configure the **OAuth consent screen** for External users (app name/logo,
+  support email, privacy policy URL, homepage URL).
+- **Monetization**: confirmed the Marketplace SDK's Store Listing pricing
+  field (Free / Paid with free trial / Paid with free features / Paid) is
+  **display-only** — Google doesn't process payment for you for an app like
+  this. Plan on your own billing layer: a Stripe Payment Link/Checkout page
+  plus a lightweight license check the script calls via `UrlFetchApp.fetch()`
+  before running `insertImages()`, gating past a free tier (e.g. "N images
+  free, then upgrade"). Not yet built — a business decision (price, free
+  tier size, Stripe setup) needs to happen before this gets built.
 - Listing assets: icon (128×128), screenshots, short + long description,
   support URL, privacy policy, terms of service — all required fields in the
-  Marketplace SDK listing config in Cloud Console.
+  Marketplace SDK listing config in Cloud Console. Privacy policy and ToS
+  need real hosted pages (e.g. a simple GitHub Pages site).
+- Submit the listing for Marketplace review — separate from OAuth
+  verification, checks policy/content compliance. Budget a few weeks total
+  across both reviews before going live.
 
 ## Repo layout
 ```

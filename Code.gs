@@ -29,11 +29,52 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024; // Google Sheets' documented hard cap p
 const FLOATING_MAX_BYTES = 2 * 1024 * 1024;
 const FLOATING_MAX_PIXELS = 1048576; // ~1024x1024
 
-function onOpen() {
+function onOpen(e) {
   SpreadsheetApp.getUi()
     .createMenu('Bulk Image Importer')
     .addItem('Open sidebar', 'showSidebar')
     .addToUi();
+}
+
+// Runs once when a user installs the add-on. Mirrors onOpen so the menu
+// shows up immediately without waiting for the next natural sheet open.
+function onInstall(e) {
+  onOpen(e);
+}
+
+// Editor Add-ons need at least a trivial homepage card -- this is what
+// renders in the add-on's side panel/launcher before the user has opened
+// the sidebar from the menu. Declared in appsscript.json as
+// addOns.common.homepageTrigger.
+function onHomepage(e) {
+  return buildHomepageCard();
+}
+
+function buildHomepageCard() {
+  const openButton = CardService.newTextButton()
+    .setText('Open Bulk Image Importer')
+    .setOnClickAction(CardService.newAction().setFunctionName('showSidebarFromCard'));
+
+  const section = CardService.newCardSection()
+    .addWidget(CardService.newTextParagraph().setText(
+      'Insert multiple images into this sheet at once — anchored to cells, ' +
+      'or as true in-cell images that sort and filter with the row.'
+    ))
+    .addWidget(openButton);
+
+  return CardService.newCardBuilder()
+    .setHeader(CardService.newCardHeader().setTitle('Bulk Image Importer'))
+    .addSection(section)
+    .build();
+}
+
+// The homepage card's button can't call showSidebar() directly (Card
+// Service actions are separate from the menu-driven flow), so this thin
+// wrapper bridges the two and returns the ActionResponse Card Service
+// expects back.
+function showSidebarFromCard(e) {
+  showSidebar();
+  return CardService.newActionResponseBuilder().build();
 }
 
 function showSidebar() {
