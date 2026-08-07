@@ -19,7 +19,7 @@
   "addOns": {
     "common": {
       "name": "Bulk Image Importer",
-      "logoUrl": "https://www.gstatic.com/images/icons/material/system/2x/image_black_48dp.png",
+      "logoUrl": "https://therealchrislam.github.io/sheets-bulk-image-importer/logo.png",
       "homepageTrigger": {
         "runFunction": "onHomepage"
       }
