@@ -282,19 +282,24 @@ Sheet or database, so it needed no additional OAuth scope beyond
   backend (e.g. a Cloud Function) that can verify Stripe's signature
   correctly, and have this script call that instead.
 
-**Setup steps** (not yet done as of this writing):
-1. In Stripe: create a Product with two Prices ($7/mo, $49/yr) and a
-   Payment Link for each — done, links are already in `Sidebar.html`'s
-   `STRIPE_LINKS` constant.
-2. In the Apps Script editor: **Deploy → New deployment → Web app**,
-   "Execute as: Me", "Who has access: Anyone." Copy the resulting URL.
-3. In **Project Settings → Script Properties**, add `WEBHOOK_TOKEN` with a
-   random secret value you choose — never commit this value anywhere.
-4. In the Stripe Dashboard: **Developers → Webhooks → Add endpoint**, URL
-   = `<web app URL>?token=<same secret>`, subscribed to
+**Setup steps — done and verified end-to-end (in Stripe test mode):**
+1. ✅ Stripe Product with two Prices ($7/mo, $49/yr) and a Payment Link for
+   each — linked in `Sidebar.html`'s `STRIPE_LINKS` constant.
+2. ✅ Web app deployment ("Execute as: Me," "Who has access: Anyone").
+3. ✅ `WEBHOOK_TOKEN` set in Project Settings → Script Properties (not
+   committed anywhere — value lives only in Script Properties).
+4. ✅ Stripe webhook endpoint configured, subscribed to
    `checkout.session.completed`, `customer.subscription.updated`, and
    `customer.subscription.deleted`.
-5. Test end-to-end with a Stripe test-mode payment before going live.
+5. ✅ Full loop tested with a real Stripe test-mode purchase: paid via the
+   Payment Link → webhook fired → license marked active → sidebar's
+   upgrade banner disappeared and in-cell mode unlocked on reopen.
+
+**Before switching Stripe from test mode to live mode**: rotate
+`WEBHOOK_TOKEN` to a properly random value (not tied to anything guessable
+like a name) in both Script Properties and the Stripe webhook URL — they
+must match. Also swap the Payment Links in `Sidebar.html` for their live-mode
+equivalents (test-mode links start with `buy.stripe.com/test_`).
 
 ## Repo layout
 ```
