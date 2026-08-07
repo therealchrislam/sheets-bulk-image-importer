@@ -79,8 +79,8 @@ use after a change means you accept the updated terms.
 
 ## 10. Governing law
 
-*[Placeholder — fill in your jurisdiction, e.g. "the laws of the State of
-[X], without regard to its conflict-of-laws principles," before publishing.]*
+These terms are governed by the laws of the State of California, without
+regard to its conflict-of-laws principles.
 
 ## Contact
 
@@ -90,5 +90,5 @@ Questions about these terms: **lam.chris.clam@gmail.com**
 
 *This document is a starting draft. It has not been reviewed by a lawyer.
 Before relying on it for a paid, publicly listed product, have it reviewed
-by counsel — particularly section 10 (governing law), and section 4 once
-actual pricing/billing terms are finalized.*
+by counsel — particularly section 4, once actual pricing/billing terms are
+finalized.*
