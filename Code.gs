@@ -18,6 +18,10 @@
  *                 advanced service properly honors the much narrower
  *                 `drive.file` scope for exactly that case -- found live
  *                 while testing.
+ *
+ * Licensing: anchored mode is free; true in-cell mode requires a paid
+ * license, checked server-side in insertImages(). See the "Licensing"
+ * section below for how that's tracked and kept up to date from Stripe.
  */
 
 const UPLOAD_FOLDER_NAME = 'Sheets Bulk Image Importer Uploads';
@@ -84,6 +88,108 @@ function showSidebar() {
   SpreadsheetApp.getUi().showSidebar(html);
 }
 
+// ---------------------------------------------------------------------
+// Licensing (Stripe-backed)
+//
+// True in-cell mode is the paid feature; anchored mode stays free forever.
+// License state lives in Script Properties as one small JSON map
+// (email -> record) rather than a separate Sheet/database, so this doesn't
+// need any additional Drive/Sheets scope beyond what the app already has.
+//
+// Webhook note: Apps Script's doPost(e) does not expose arbitrary HTTP
+// request headers, so Stripe's usual Stripe-Signature header can't be read
+// here -- confirmed against Apps Script's actual behavior, not an
+// oversight. As a substitute, the webhook URL itself carries a
+// shared-secret query parameter (?token=...) checked against WEBHOOK_TOKEN
+// in Script Properties. This is weaker than real HMAC signature
+// verification (anyone who both learns the URL *and* the token could spoof
+// a license). If this grows past a hobby scale, move the webhook receiver
+// to a real backend (e.g. a Cloud Function) that can verify Stripe's
+// signature properly, and have this script call that instead.
+// ---------------------------------------------------------------------
+
+const LICENSES_PROPERTY_KEY = 'LICENSES_V1';
+
+function readLicenses_() {
+  const raw = PropertiesService.getScriptProperties().getProperty(LICENSES_PROPERTY_KEY);
+  return raw ? JSON.parse(raw) : {};
+}
+
+function writeLicenses_(licenses) {
+  PropertiesService.getScriptProperties().setProperty(LICENSES_PROPERTY_KEY, JSON.stringify(licenses));
+}
+
+function isPaidUser_(email) {
+  if (!email) return false;
+  const licenses = readLicenses_();
+  const record = licenses[email.toLowerCase()];
+  return !!record && record.status === 'active';
+}
+
+/**
+ * Called by the sidebar on load / mode switch to decide whether to show
+ * the upgrade prompt for true in-cell mode.
+ */
+function getLicenseStatus() {
+  const email = Session.getActiveUser().getEmail();
+  return { paid: isPaidUser_(email), email: email };
+}
+
+/**
+ * Stripe webhook receiver. To wire this up:
+ *   1. Deploy > New deployment > Web app, "Execute as: Me",
+ *      "Who has access: Anyone". Copy the resulting URL.
+ *   2. In Project Settings > Script Properties, add WEBHOOK_TOKEN with a
+ *      random secret value of your choosing -- never commit this value.
+ *   3. In the Stripe Dashboard, add a webhook endpoint pointed at
+ *      "<web app URL>?token=<the same secret>", subscribed to
+ *      checkout.session.completed, customer.subscription.updated, and
+ *      customer.subscription.deleted.
+ */
+function doPost(e) {
+  const expectedToken = PropertiesService.getScriptProperties().getProperty('WEBHOOK_TOKEN');
+  if (!expectedToken || !e.parameter || e.parameter.token !== expectedToken) {
+    return ContentService.createTextOutput('Forbidden').setMimeType(ContentService.MimeType.TEXT);
+  }
+
+  let event;
+  try {
+    event = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return ContentService.createTextOutput('Bad payload').setMimeType(ContentService.MimeType.TEXT);
+  }
+
+  const licenses = readLicenses_();
+
+  if (event.type === 'checkout.session.completed') {
+    const session = event.data.object;
+    const email = (session.customer_details && session.customer_details.email) || session.customer_email;
+    const customerId = session.customer;
+    if (email) {
+      const key = email.toLowerCase();
+      licenses[key] = {
+        status: 'active',
+        customerId: customerId || (licenses[key] || {}).customerId || null,
+        updatedAt: new Date().toISOString()
+      };
+      writeLicenses_(licenses);
+    }
+  } else if (event.type === 'customer.subscription.deleted' || event.type === 'customer.subscription.updated') {
+    const subscription = event.data.object;
+    const customerId = subscription.customer;
+    const isActive = subscription.status === 'active' || subscription.status === 'trialing';
+    Object.keys(licenses).forEach(function (key) {
+      if (licenses[key].customerId === customerId) {
+        licenses[key].status = isActive ? 'active' : 'canceled';
+        licenses[key].updatedAt = new Date().toISOString();
+      }
+    });
+    writeLicenses_(licenses);
+  }
+
+  return ContentService.createTextOutput('OK').setMimeType(ContentService.MimeType.TEXT);
+}
+
 /**
  * Called by the sidebar on load to prefill the starting cell with
  * whatever the user currently has selected in the sheet.
@@ -114,6 +220,10 @@ function getActiveSelection() {
 function insertImages(payload) {
   const sheet = SpreadsheetApp.getActiveSheet();
   const results = [];
+
+  if (payload.mode === 'incell' && !isPaidUser_(Session.getActiveUser().getEmail())) {
+    throw new Error('True in-cell mode requires a paid license. Click "Upgrade" in the sidebar to unlock it -- anchored mode stays free.');
+  }
 
   let start;
   try {

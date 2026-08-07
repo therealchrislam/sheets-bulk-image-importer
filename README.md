@@ -247,6 +247,55 @@ not by reading Google's docs — noted here since they shape the design above:
   verification, checks policy/content compliance. Budget a few weeks total
   across both reviews before going live.
 
+## Monetization — how the free/paid split works
+
+**Free**: anchored image mode, unlimited.
+**Paid** ($7/mo or $49/yr): true in-cell mode.
+
+License state lives in Script Properties as a single small JSON map
+(email → `{status, customerId, updatedAt}`) — deliberately not a separate
+Sheet or database, so it needed no additional OAuth scope beyond
+`userinfo.email` (added so the script can reliably identify who's asking).
+
+**How it's enforced:**
+- `insertImages()` in `Code.gs` checks `isPaidUser_()` before allowing
+  `mode === 'incell'` and throws a clear error if not licensed — this is
+  the actual enforcement.
+- The sidebar also checks license status on load (`getLicenseStatus()`)
+  and shows an upgrade banner + disables the Insert button client-side when
+  in-cell mode is selected without a license — this is just UX, not
+  security; the server-side check above is what actually matters.
+
+**Keeping license state in sync with Stripe:**
+- `doPost(e)` in `Code.gs` is a webhook receiver, listening for
+  `checkout.session.completed` (marks the payer's email active) and
+  `customer.subscription.updated`/`.deleted` (marks it active/canceled
+  based on subscription status, matched by Stripe customer ID).
+- **Known limitation, found while building this**: Apps Script's
+  `doPost(e)` does not expose arbitrary HTTP request headers, so Stripe's
+  standard `Stripe-Signature` header (used for HMAC signature verification)
+  can't be read here. The workaround is a shared-secret query parameter on
+  the webhook URL itself (`?token=...`, checked against `WEBHOOK_TOKEN` in
+  Script Properties) instead of true signature verification. This is
+  weaker — treat it as a hobby-scale tradeoff, not a bank-grade one. If
+  this grows into a real business, move the webhook receiver to a proper
+  backend (e.g. a Cloud Function) that can verify Stripe's signature
+  correctly, and have this script call that instead.
+
+**Setup steps** (not yet done as of this writing):
+1. In Stripe: create a Product with two Prices ($7/mo, $49/yr) and a
+   Payment Link for each — done, links are already in `Sidebar.html`'s
+   `STRIPE_LINKS` constant.
+2. In the Apps Script editor: **Deploy → New deployment → Web app**,
+   "Execute as: Me", "Who has access: Anyone." Copy the resulting URL.
+3. In **Project Settings → Script Properties**, add `WEBHOOK_TOKEN` with a
+   random secret value you choose — never commit this value anywhere.
+4. In the Stripe Dashboard: **Developers → Webhooks → Add endpoint**, URL
+   = `<web app URL>?token=<same secret>`, subscribed to
+   `checkout.session.completed`, `customer.subscription.updated`, and
+   `customer.subscription.deleted`.
+5. Test end-to-end with a Stripe test-mode payment before going live.
+
 ## Repo layout
 ```
 Code.gs          Server-side Apps Script logic

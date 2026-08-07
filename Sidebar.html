@@ -159,6 +159,27 @@
       margin-top: 4px;
       line-height: 1.5;
     }
+    .upgrade-banner {
+      background: #fef7e0;
+      border: 1px solid #f9ab00;
+      border-radius: 4px;
+      padding: 10px 12px;
+      font-size: 12px;
+      color: #7a5b00;
+      margin-top: 8px;
+      line-height: 1.5;
+    }
+    .upgrade-links {
+      display: flex;
+      gap: 10px;
+      margin-top: 6px;
+    }
+    .upgrade-links a {
+      color: var(--accent);
+      font-weight: 500;
+      text-decoration: none;
+    }
+    .upgrade-links a:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -188,6 +209,13 @@
     <button data-value="incell" class="active">True in-cell</button>
   </div>
   <div class="banner" id="modeBanner"></div>
+  <div class="upgrade-banner" id="upgradeBanner" style="display:none;">
+    <strong>True in-cell is a paid feature.</strong> Anchored mode stays free.
+    <div class="upgrade-links">
+      <a href="#" id="upgradeMonthly" target="_blank" rel="noopener">Upgrade — $7/mo</a>
+      <a href="#" id="upgradeYearly" target="_blank" rel="noopener">Upgrade — $49/yr</a>
+    </div>
+  </div>
 
   <label>Size</label>
   <div class="segmented" id="sizeToggle">
@@ -211,13 +239,40 @@
 
   <script>
     var selectedFiles = []; // { name, mimeType, base64, previewUrl }
-    var state = { direction: 'column', mode: 'incell', sizeMode: 'fit' };
+    var state = { direction: 'column', mode: 'incell', sizeMode: 'fit', paid: false };
+
+    var STRIPE_LINKS = {
+      monthly: 'https://buy.stripe.com/test_4gM9AS2Puajx7NZ3NYcwg00',
+      yearly: 'https://buy.stripe.com/test_aFa4gydu8fDR4BNacmcwg01'
+    };
+    document.getElementById('upgradeMonthly').href = STRIPE_LINKS.monthly;
+    document.getElementById('upgradeYearly').href = STRIPE_LINKS.yearly;
 
     var modeBanners = {
       floating: 'Anchored to the cell (moves with it if you insert/delete elsewhere) but is not a true cell value, so it won\'t sort or filter with the row. No Drive upload needed. Images over ~1 megapixel / 2MB are automatically downscaled and re-encoded as JPEG to fit Apps Script\'s limit for this mode.',
       incell: 'A real in-cell value that moves and sorts with the cell, at full original resolution (not subject to the 1MP/2MB limit). Requires uploading each file to a Drive folder in this account, shared "anyone with the link" so Sheets can render it.'
     };
     document.getElementById('modeBanner').textContent = modeBanners.incell;
+
+    function updateUpgradeBanner() {
+      var needsUpgrade = state.mode === 'incell' && !state.paid;
+      document.getElementById('upgradeBanner').style.display = needsUpgrade ? 'block' : 'none';
+      var btn = document.getElementById('insertBtn');
+      if (needsUpgrade) {
+        btn.disabled = true;
+        btn.textContent = 'Upgrade to use in-cell mode';
+      } else if (btn.textContent === 'Upgrade to use in-cell mode') {
+        btn.disabled = false;
+        btn.textContent = 'Insert images';
+      }
+    }
+
+    // Check license status on load (also refreshed whenever the sidebar is
+    // reopened, e.g. right after upgrading in the Stripe tab).
+    google.script.run.withSuccessHandler(function (status) {
+      state.paid = !!status.paid;
+      updateUpgradeBanner();
+    }).getLicenseStatus();
 
     function setupSegmented(id, key) {
       var el = document.getElementById(id);
@@ -228,6 +283,7 @@
           state[key] = btn.dataset.value;
           if (id === 'modeToggle') {
             document.getElementById('modeBanner').textContent = modeBanners[state.mode];
+            updateUpgradeBanner();
           }
           if (id === 'sizeToggle') {
             document.getElementById('fixedSizeRow').style.display = state.sizeMode === 'fixed' ? 'flex' : 'none';
@@ -238,6 +294,7 @@
     setupSegmented('directionToggle', 'direction');
     setupSegmented('modeToggle', 'mode');
     setupSegmented('sizeToggle', 'sizeMode');
+    updateUpgradeBanner();
 
     document.getElementById('fileDrop').addEventListener('click', function () {
       document.getElementById('fileInput').click();
