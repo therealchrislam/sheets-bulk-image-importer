@@ -24,7 +24,7 @@
   "addOns": {
     "common": {
       "name": "Bulk Image Importer",
-      "logoUrl": "https://therealchrislam.github.io/sheets-bulk-image-importer/logo.png",
+      "logoUrl": "https://bulkimageimportertool.com/logo.png",
       "homepageTrigger": {
         "runFunction": "onHomepage"
       }
