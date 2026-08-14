@@ -220,32 +220,60 @@ not by reading Google's docs — noted here since they shape the design above:
 
 ## Phase 4 — Marketplace readiness
 
-- **OAuth verification**: `drive.file` is classified as a **non-sensitive**
-  scope (confirmed against Google's current docs), and
-  `spreadsheets.currentonly` is similarly narrow — so this should qualify
-  for Google's lighter **basic verification** tier rather than the
-  expensive CASA security assessment (which is only required for
-  *restricted* scopes — broad Gmail/Drive/Calendar-type access this app
-  never asks for). Re-confirm scope classification at actual submission
-  time since Google's tiers can shift.
-- Link the standalone script's GCP project to a real Marketplace listing;
-  configure the **OAuth consent screen** for External users (app name/logo,
-  support email, privacy policy URL, homepage URL).
-- **Monetization**: confirmed the Marketplace SDK's Store Listing pricing
-  field (Free / Paid with free trial / Paid with free features / Paid) is
-  **display-only** — Google doesn't process payment for you for an app like
-  this. Plan on your own billing layer: a Stripe Payment Link/Checkout page
-  plus a lightweight license check the script calls via `UrlFetchApp.fetch()`
-  before running `insertImages()`, gating past a free tier (e.g. "N images
-  free, then upgrade"). Not yet built — a business decision (price, free
-  tier size, Stripe setup) needs to happen before this gets built.
-- Listing assets: icon (128×128), screenshots, short + long description,
-  support URL, privacy policy, terms of service — all required fields in the
-  Marketplace SDK listing config in Cloud Console. Privacy policy and ToS
-  need real hosted pages (e.g. a simple GitHub Pages site).
-- Submit the listing for Marketplace review — separate from OAuth
-  verification, checks policy/content compliance. Budget a few weeks total
-  across both reviews before going live.
+**Done:**
+- ✅ **OAuth verification — approved.** `drive.file` and
+  `spreadsheets.currentonly` were non-sensitive and needed no review. The
+  one sensitive scope, `script.container.ui`, went through Google's
+  Trust & Safety review and was **approved** (confirmation received
+  2026-08-13) — no CASA security assessment was required, consistent with
+  the non-sensitive/sensitive-but-not-restricted classification predicted
+  above. Two rounds of feedback were involved before approval:
+  1. The homepage URL failed an early automated branding check
+     ("not registered to you," "doesn't explain the app's purpose," "app
+     name doesn't match") — root-caused to missing meta tags
+     (`<meta name="description">`, Open Graph tags) and, more
+     fundamentally, to using a GitHub Pages subdomain instead of a domain
+     verifiable via WHOIS/Search Console. Fixed by adding the meta tags
+     *and* moving to a real registered domain
+     (`bulkimageimportertool.com`, verified in Search Console via DNS TXT
+     record) — see the GitHub Pages custom domain + DNS records at the
+     registrar for how that's wired up.
+  2. Human review (Trust & Safety) rejected the first demo video for not
+     showing the actual Google OAuth consent screen with scopes expanded
+     (it only showed the app's own sidebar UI), and flagged the privacy
+     policy for not explicitly labeling four required disclosures: what
+     data is accessed, how it's used, who it's shared with, and how it's
+     protected. Fixed by re-recording the demo video to include the
+     consent screen (revoke access at
+     [myaccount.google.com/permissions](https://myaccount.google.com/permissions)
+     first to force a fresh prompt), and restructuring the privacy policy
+     into four explicitly headed sections matching Google's exact
+     categories.
+- ✅ Custom domain, DNS, and SSL cert (`bulkimageimportertool.com`, via
+  GitHub Pages custom domain + 4 A records at the registrar) — replaces
+  the original `therealchrislam.github.io` hosting.
+- ✅ Real logo, uploaded to the OAuth consent screen's Branding tab.
+- ✅ Billing account linked to the GCP project.
+- ✅ Monetization fully built and tested end-to-end (see the section
+  below) — Stripe Payment Links, webhook receiver, license gate.
+
+**Still ahead:**
+- **Marketplace SDK listing**: enable the Marketplace SDK in Cloud
+  Console, fill out the Store Listing (icon, screenshots, short + long
+  description, category, support URL — privacy policy/ToS/homepage are
+  already live and can be reused). The pricing field there
+  (Free / Paid with free trial / Paid with free features / Paid) is
+  **display-only** — confirmed Google doesn't process payment for an app
+  like this, which is why the Stripe-based gate below exists.
+- Submit the listing for **Marketplace policy review** — separate from the
+  OAuth verification above, checks listing content/policy compliance
+  rather than data access. Budget real time for this even though OAuth
+  verification is done.
+- **Before switching Stripe from test mode to live mode**: rotate
+  `WEBHOOK_TOKEN` to a properly random value (the working token as of this
+  writing is not one — replace it) in both Script Properties and the
+  Stripe webhook URL, and swap the Payment Links in `Sidebar.html` for
+  their live-mode equivalents.
 
 ## Monetization — how the free/paid split works
 
