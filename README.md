@@ -161,6 +161,16 @@ Google's own Apps Script editor.
   transparent PNG anchored to a cell, true in-cell mode is currently the only
   path that preserves both. Worth a sharper per-format strategy before
   charging for this.
+- **In-cell mode's 20MB safety limit is an educated guess, not a verified
+  number.** Unlike the anchored-mode 2MB/1MP quota (found by hitting the
+  actual Apps Script error live), this threshold hasn't been confirmed
+  against a real oversized upload — it's a conservative margin chosen
+  because base64 inflates transfer size ~33% and large `google.script.run`
+  payloads are known to get unreliable well under Apps Script's 50MB quota.
+  Worth testing with a genuinely large (15-25MB) source file and tuning the
+  `INCELL_SAFE_MAX_BYTES` constant (in both `Code.gs` and `Sidebar.html` --
+  keep them in sync) if it turns out too conservative or not conservative
+  enough.
 
 ### Fixed after live testing (worth knowing why)
 Both of these were caught by actually running the tool against a real sheet,

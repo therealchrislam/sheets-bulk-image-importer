@@ -190,6 +190,7 @@
   <div class="file-drop" id="fileDrop">Click to choose image files (PNG, JPG, GIF)</div>
   <input type="file" id="fileInput" multiple accept="image/png,image/jpeg,image/gif">
   <div class="file-list" id="fileList"></div>
+  <div id="fileWarnings"></div>
 
   <label>Starting cell<span class="hint" style="font-weight:400;"> — defaults to your current selection</span></label>
   <input type="text" id="startCell" placeholder="C3">
@@ -301,11 +302,48 @@
     });
 
     document.getElementById('fileInput').addEventListener('change', function (e) {
+      document.getElementById('fileWarnings').innerHTML = ''; // fresh batch, clear old warnings
       Array.from(e.target.files).forEach(addFile);
       e.target.value = ''; // allow re-selecting the same file later
     });
 
+    // Google Sheets' documented hard cap per image (also enforced
+    // server-side) -- reject immediately at selection time so the user
+    // isn't left waiting through a read + round-trip only to be rejected
+    // by the server after the fact.
+    var HARD_MAX_BYTES = 50 * 1024 * 1024;
+
+    // True in-cell mode sends the ORIGINAL file's full base64 payload to
+    // the server -- unlike anchored mode, it can't downscale without
+    // defeating its whole point (full-resolution in-cell images). Base64
+    // inflates the transferred size by ~33%, and large google.script.run
+    // payloads get slow/unreliable well before Apps Script's 50MB quota.
+    // This threshold is a conservative, empirically-chosen safety margin,
+    // not a documented Google limit -- worth tuning against a real large
+    // file if you hit it in practice.
+    var INCELL_SAFE_MAX_BYTES = 20 * 1024 * 1024;
+
+    function formatBytes(bytes) {
+      if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + 'MB';
+      if (bytes >= 1024) return (bytes / 1024).toFixed(0) + 'KB';
+      return bytes + 'B';
+    }
+
+    function addFileWarning(name, message) {
+      var el = document.getElementById('fileWarnings');
+      var row = document.createElement('div');
+      row.className = 'progress-item';
+      row.innerHTML = '<span class="dot error"></span><span><b>' + escapeHtml(name) +
+        '</b><br><span class="msg">' + escapeHtml(message) + '</span></span>';
+      el.appendChild(row);
+    }
+
     function addFile(file) {
+      if (file.size > HARD_MAX_BYTES) {
+        addFileWarning(file.name, 'File is ' + formatBytes(file.size) +
+          ' -- exceeds Google Sheets\' 50MB per-image limit and can\'t be inserted in any mode.');
+        return;
+      }
       var reader = new FileReader();
       reader.onload = function () {
         // Keep the original File around (for full-res "true in-cell" mode)
@@ -395,11 +433,23 @@
       return Math.floor((base64 || '').length * 0.75);
     }
 
-    // Resolves to { name, mimeType, base64, resized } for one selected file,
-    // downscaling (and re-encoding as JPEG) only when mode is "floating" and
-    // the file actually exceeds that mode's quota. "incell" mode always gets
-    // the original bytes, since it isn't limited this way.
+    // Resolves to { name, mimeType, base64, resized, rejected, rejectReason }
+    // for one selected file, downscaling (and re-encoding as JPEG) only when
+    // mode is "floating" and the file actually exceeds that mode's quota.
+    // "incell" mode can't downscale without defeating its point (full
+    // resolution), so instead it's flagged as rejected above a size safety
+    // margin rather than attempting an unreliable upload.
     function prepareImageForMode(entry, mode) {
+      if (mode !== 'floating' && entry.file.size > INCELL_SAFE_MAX_BYTES) {
+        return Promise.resolve({
+          name: entry.name,
+          rejected: true,
+          rejectReason: 'File is ' + formatBytes(entry.file.size) + ' -- true in-cell mode sends the ' +
+            'full original file, and files over ' + formatBytes(INCELL_SAFE_MAX_BYTES) + ' can make that ' +
+            'upload unreliable. Try anchored mode, or use a smaller source image.'
+        });
+      }
+
       return fileToDataUrl(entry.file).then(function (dataUrl) {
         var base64 = dataUrl.split(',')[1];
 
@@ -459,11 +509,23 @@
 
       Promise.all(selectedFiles.map(function (f) { return prepareImageForMode(f, state.mode); }))
         .then(function (images) {
-          var resizedNames = images.filter(function (i) { return i.resized; })
+          var rejected = images.filter(function (i) { return i.rejected; });
+          var toSend = images.filter(function (i) { return !i.rejected; });
+          var rejectedResults = rejected.map(function (i) {
+            return { name: i.name, status: 'error', message: i.rejectReason };
+          });
+          var resizedNames = toSend.filter(function (i) { return i.resized; })
             .map(function (i) { return i.name; });
 
+          if (toSend.length === 0) {
+            btn.disabled = false;
+            btn.textContent = 'Insert images';
+            renderProgressResults(rejectedResults);
+            return;
+          }
+
           var payload = {
-            images: images.map(function (i) {
+            images: toSend.map(function (i) {
               return { name: i.name, mimeType: i.mimeType, base64: i.base64 };
             }),
             startCell: startCell,
@@ -482,7 +544,7 @@
             .withSuccessHandler(function (results) {
               btn.disabled = false;
               btn.textContent = 'Insert images';
-              renderProgressResults(results, resizedNames);
+              renderProgressResults(results.concat(rejectedResults), resizedNames);
               clearFileSelection();
             })
             .withFailureHandler(function (err) {

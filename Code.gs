@@ -33,6 +33,15 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024; // Google Sheets' documented hard cap p
 const FLOATING_MAX_BYTES = 2 * 1024 * 1024;
 const FLOATING_MAX_PIXELS = 1048576; // ~1024x1024
 
+// True in-cell mode sends the original file's full base64 payload -- it
+// can't downscale without defeating its own point (full-resolution in-cell
+// images). The sidebar already warns/blocks above this size client-side;
+// this is the server-side safety net in case that check is bypassed. A
+// conservative, empirically-chosen margin (base64 inflation + large
+// google.script.run payloads getting unreliable), not a documented Google
+// limit -- tune if needed.
+const INCELL_SAFE_MAX_BYTES = 20 * 1024 * 1024;
+
 function onOpen(e) {
   SpreadsheetApp.getUi()
     .createMenu('Bulk Image Importer')
@@ -285,6 +294,16 @@ function validateImage(img, mode) {
       'Anchored images are capped at 2MB by Apps Script (roughly 1 megapixel). ' +
       'This file is still too large after client-side resizing -- try a smaller ' +
       'source image, or switch to "True in-cell" mode, which is not subject to this limit.'
+    );
+  }
+  // The sidebar already blocks oversized files client-side for in-cell
+  // mode (since this mode can't downscale without losing the point of
+  // preserving full resolution) -- this is the server-side safety net.
+  if (mode === 'incell' && approxBytes > INCELL_SAFE_MAX_BYTES) {
+    throw new Error(
+      'This file is too large for true in-cell mode (~' + Math.round(approxBytes / (1024 * 1024)) +
+      'MB, safety limit ~' + Math.round(INCELL_SAFE_MAX_BYTES / (1024 * 1024)) + 'MB). ' +
+      'Try anchored mode, or use a smaller source image.'
     );
   }
 }
